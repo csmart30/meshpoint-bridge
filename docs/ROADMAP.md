@@ -23,12 +23,7 @@ Each of these still needs a pass on the live installation; see the checklist in 
 
 ## Next milestone
 
-1. **Node retention:** include nodes whose `last_heard` value is within the previous five days.
-2. **Bridge-local favorites:** handle Meshtastic `set_favorite_node` and `remove_favorite_node` admin requests; persist favorite node IDs locally on the bridge.
-3. **Favorite retention rule:** include a node if it was heard within five days **or** is in the bridge-local favorites file. Favorites remain visible regardless of age.
-4. **NodeInfo favorite flag:** set `NodeInfo.is_favorite` when sending a locally favorited node to the app.
-5. **Persistence outside Git:** keep favorites and other runtime state under a configurable state directory (planned default: `/var/lib/meshpoint-bridge/`), never in the source checkout.
-6. **Regression tests:** cover node filtering, favorite/unfavorite persistence, NodeInfo generation, and the existing text/DM acknowledgement behavior.
+Bridge-saved favorites and the node list limit (favorites plus a configurable number of recently heard other nodes, 350 by default, replacing the earlier five-day retention idea) are implemented, pending live verification; see [TESTING.md](TESTING.md).
 
 ## Service and installation
 

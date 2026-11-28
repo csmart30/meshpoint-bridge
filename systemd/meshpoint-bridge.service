@@ -14,6 +14,9 @@ User=meshpoint-bridge
 Group=meshpoint-bridge
 ExecStart=/opt/meshpoint-bridge/venv/bin/python /opt/meshpoint-bridge/meshpoint_bridge.py --config /etc/meshpoint-bridge/bridge.env
 Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+# /var/lib/meshpoint-bridge: the favorites set in the app. The only lasting place the service can write.
+StateDirectory=meshpoint-bridge
+StateDirectoryMode=0750
 Restart=on-failure
 RestartSec=10
 RestartSteps=5
@@ -22,7 +25,7 @@ RestartMaxDelaySec=300
 # Fix it with --setup, then: sudo systemctl restart meshpoint-bridge
 RestartPreventExitStatus=78
 
-# Hardening: the bridge only needs the network and read access to its settings file.
+# Hardening: the bridge only needs the network, its settings file and its state folder.
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

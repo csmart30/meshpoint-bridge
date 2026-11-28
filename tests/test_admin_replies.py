@@ -73,6 +73,7 @@ def module_config_request(am):
     am.get_module_config_request = admin_pb2.AdminMessage.MQTT_CONFIG
 
 
+# Favorites are refused here because these bridges have no state folder; see test_favorites.py.
 CHANGES = [set_config, set_owner, set_time_only, add_contact, set_favorite, remove_favorite, begin_edit]
 
 

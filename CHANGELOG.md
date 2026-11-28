@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Shorter node list (partly live-verified, see docs/TESTING.md)
+
+- When the app connects, it is now sent every favorite plus the most recently heard other nodes (350 by default, new `BRIDGE_MAX_NODES` / `--max-nodes` setting), instead of every node the bridge knows about. `--setup` asks for the number, keeping the saved value (350 on a new install) if you press Enter. Nodes heard while connected are still forwarded. Nodes the app saved earlier are not removed from the app.
+
+### Favorites saved by the bridge (partly live-verified, see docs/TESTING.md)
+
+- Favoriting and unfavoriting a node in the app is now saved by the bridge and acknowledged, instead of refused. Favorites survive reconnects and restarts and are marked as favorites in the node list. A favorite that Meshpoint no longer lists among its recently heard nodes is looked up individually.
+- The iPhone app favorites a node before sending it a direct message, so nodes you message become favorites.
+- Favorites are kept in `/var/lib/meshpoint-bridge/` (new `BRIDGE_STATE_DIR` / `--state-dir` setting). Upgrade with `sudo ./install.sh`, which installs the updated service file. `--uninstall` asks before deleting the favorites.
+- Favorites are separate from the Meshpoint dashboard's and do not affect routing or relaying.
+
 ### Exchange user info reported as unsupported
 
 - "Exchange user info" from the app now gets routing error `BAD_REQUEST`, because Meshpoint cannot send a direct NodeInfo request yet. Previously the app was told it succeeded. Meshpoint still broadcasts its own NodeInfo as a fallback (at most once every 5 minutes), and the log says the direct exchange is not supported.
