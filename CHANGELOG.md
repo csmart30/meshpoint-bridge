@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Shorter node list (partly live-verified, see docs/TESTING.md)
+
+- When the app connects, it is now sent every favorite plus the most recently heard other nodes (350 by default, new `BRIDGE_MAX_NODES` / `--max-nodes` setting), instead of every node the bridge knows about. `--setup` asks for the number, keeping the saved value (350 on a new install) if you press Enter. Nodes heard while connected are still forwarded. Nodes the app saved earlier are not removed from the app.
+
 ### Favorites saved by the bridge (partly live-verified, see docs/TESTING.md)
 
 - Favoriting and unfavoriting a node in the app is now saved by the bridge and acknowledged, instead of refused. Favorites survive reconnects and restarts and are marked as favorites in the node list. A favorite that Meshpoint no longer lists among its recently heard nodes is looked up individually.

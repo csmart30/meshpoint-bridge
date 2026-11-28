@@ -87,10 +87,12 @@ Added after the hardening update. Items marked [x] were checked on November 13, 
 
 ## Pending verification: bridge-saved favorites
 
-Partly tested on November 28, 2026 (iPhone app, Meshpoint 0.8.0); unchecked items are still open. Unit tests cover saving, loading, refusal when saving fails and the lookup of older favorites.
+Partly tested on November 28, 2026 (iPhone app, Meshpoint 0.8.0); unchecked items are still open. Unit tests cover saving, loading, refusal when saving fails, the lookup of older favorites, the node list limit and its setup question.
 
 - [ ] **Upgrade:** after `sudo ./install.sh`, `/var/lib/meshpoint-bridge` exists, owned by `meshpoint-bridge`, and the service starts. *Nov 28: after the upgrade the folder was owned by `meshpoint-bridge` and the service started, but the folder had been created by hand beforehand to preset a favorite, so its creation by the service is still unchecked.*
 - [ ] **Favorite and unfavorite:** favorite a node in the app; the log says it was added, and it is still starred after closing the app, reconnecting, and restarting the service. Unfavorite it and confirm it stays unfavorited. *Nov 28: favorites added by sending a DM, and one written to the file beforehand, survived app reconnects and a service restart; a node unfavorited in the app stayed unfavorited after reconnecting. Still to check: starring a node from the node list without messaging it.*
 - [x] **DM:** send a DM; the node becomes a favorite and the DM is sent and confirmed as before. *Nov 28: a DM made the recipient a favorite and was sent as before; DMs were confirmed by their recipients, one after the 60-second timeout.*
 - [ ] **Older favorite:** a favorite that is not among Meshpoint's most recently heard nodes still appears after a service restart.
 - [ ] **Uninstall:** `--uninstall` asks before deleting the favorites.
+- [ ] **Node list limit:** with the app's node database cleared, connect; the log reports the number of nodes sent (at most 350 plus favorites) and the app shows that many, including an old favorite. A node heard afterwards still appears. Change `BRIDGE_MAX_NODES`, restart, and confirm the count follows. *Nov 28, limit set to 50: each connect logged 50 nodes plus the favorites. Still to check: the count shown by the app after clearing its node database, a node heard afterwards, and changing the limit again.*
+- [ ] **Node limit in setup:** `--setup` asks for the number of nodes, showing the saved value; Enter keeps it, a new number is saved and used after a restart, and anything but a whole number is asked again.

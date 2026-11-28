@@ -64,7 +64,7 @@ The bridge presents a virtual Meshtastic node to the phone. Meshpoint remains re
 - Meshpoint dashboard authentication from the settings file (or an interactive prompt when run by hand). The credentials are kept in memory so the bridge can log in again if the dashboard session expires *(not yet live-verified)*.
 - Optional listen-address, client allowlist and mDNS settings (see [Security](#security)).
 - Receive-only mode when Meshpoint has no transmit identity, or when forced (see [Receive-only mode](#receive-only-mode)) *(not yet live-verified)*.
-- Initial configuration and node database exchange with the Meshtastic app.
+- Initial configuration and node database exchange with the Meshtastic app. The node list sent on connect is every [favorite](#favorites) plus the most recently heard other nodes, 350 by default *(not yet live-verified)*; see [Node list](#node-list).
 - Text-message TX through Meshpoint's REST API.
 - Text-message RX through Meshpoint's WebSocket.
 - Direct-message acknowledgement tracking when Meshpoint returns a correlatable packet ID and a recipient acknowledgement is observed.
@@ -85,11 +85,8 @@ Items marked *not yet live-verified* were added in a hardening update. They are 
 
 The following are **not implemented yet**:
 
-- Five-day node-list retention with older nodes retained only when locally favorited.
 - Increase support for more Meshtastic packet types and administration operations (traceroute, direct node info exchanges). Both need Meshpoint support first.
 - Replies and tapbacks in either direction. A `--probe` capture on November 11, 2026 showed that Meshpoint's WebSocket events do not include the Meshtastic `reply_id` or `emoji` (tapback) fields, so a tapback arrives as a plain text packet containing the emoji. Meshpoint's `POST /api/messages/send` request also has no fields for them, so replies and tapbacks sent from the phone go out as plain text. This needs a change in Meshpoint; an issue is being raised on the Meshpoint repository.
-
-The intended retention rule is: include nodes heard in the previous five days **or** [favorites](#favorites).
 
 See [docs/ROADMAP.md](docs/ROADMAP.md) for the development plan, [docs/TESTING.md](docs/TESTING.md) for the current hardware test record, and [docs/API_CONTRACT.md](docs/API_CONTRACT.md) for every Meshpoint API endpoint and field the bridge depends on.
 
@@ -117,7 +114,7 @@ sudo ./install.sh
 
 1. creates a `meshpoint-bridge` system user (no login shell, no sudo rights);
 2. copies the program to `/opt/meshpoint-bridge` and builds a Python environment there from the pinned `requirements.txt`;
-3. runs `--setup`, which asks for the dashboard username and password (and checks they work), shows the Meshpoint node ID the app will see, asks for the listen address, the client allowlist, mDNS and receive-only mode, and saves them to `/etc/meshpoint-bridge/bridge.env` (mode 600, readable only by the service user). Favorites set in the app are saved separately, in `/var/lib/meshpoint-bridge/`;
+3. runs `--setup`, which asks for the dashboard username and password (and checks they work), shows the Meshpoint node ID the app will see, asks for the listen address, the client allowlist, mDNS, receive-only mode and the number of nodes to send the app (see [Node list](#node-list)), and saves them to `/etc/meshpoint-bridge/bridge.env` (mode 600, readable only by the service user). Favorites set in the app are saved separately, in `/var/lib/meshpoint-bridge/`;
 4. installs, enables and starts `meshpoint-bridge.service`, which starts after Meshpoint at boot.
 
 If a bridge you started by hand is still running, the installer offers to stop it so the service can use port `4403`. An earlier manual install in `/opt/meshpoint-bridge` is upgraded in place: its program files and venv are replaced, other files there are left alone.
@@ -187,6 +184,12 @@ This deliberately differs from a stock Meshtastic node with transmit disabled: t
 
 Meshpoint cannot yet send a direct NodeInfo request to one node and wait for its reply. When you use "Exchange user info" in the app, the bridge tells the app the request failed (routing error `BAD_REQUEST`), so the app does not show a direct exchange that never happened. As a fallback it still asks Meshpoint to broadcast its own NodeInfo to the mesh, at most once every 5 minutes, so other nodes learn the Meshpoint's name and public key. If the other node sends its NodeInfo in return, or it is heard later, it appears in the app straight away. In receive-only mode nothing is broadcast.
 
+## Node list
+
+When the app connects, the bridge sends it every [favorite](#favorites), however long ago it was heard, plus the most recently heard other nodes: 350 by default, set with `BRIDGE_MAX_NODES` (`0` sends only favorites). `--setup` asks for the number; pressing Enter keeps the value shown. To change it on an installed service, run `--setup` or edit `/etc/meshpoint-bridge/bridge.env`, then restart the service. Meshpoint returns 500 nodes unless asked for more, so with a setting of 500 or higher the bridge requests a longer list, which is more work for the device at every 30-second poll. MeshCore nodes in Meshpoint's list are skipped, so fewer than the setting may be sent.
+
+The limit applies to the list sent on connect: nodes heard while the app is connected are still forwarded as they arrive. The bridge does not remove nodes the app already saved from an earlier connection.
+
 ## Favorites
 
 Favoriting or unfavoriting a node in the app is saved by the bridge in `favorites.json` in its state folder (`/var/lib/meshpoint-bridge/`) and acknowledged once it is on disk. Favorites are marked as such in the node list sent to the app, and a favorite that has dropped out of Meshpoint's list of recently heard nodes is looked up individually, so it stays in the app. The iPhone app favorites a node before sending it a direct message, so nodes you message become favorites too.
@@ -217,6 +220,7 @@ Settings are read from `/etc/meshpoint-bridge/bridge.env` at every start (see [`
 | `BRIDGE_RX_ONLY` | `--rx-only` | `0` | Receive-only mode |
 | `BRIDGE_NODE_ID` | `--node-id` | blank | Node ID used only when Meshpoint reports none (setup asks for it only then) |
 | `BRIDGE_STATE_DIR` | `--state-dir` | `/var/lib/meshpoint-bridge` | Where [favorites](#favorites) are saved. The service can only write to the default |
+| `BRIDGE_MAX_NODES` | `--max-nodes` | `350` | Most recently heard nodes sent when the app connects, besides favorites (see [Node list](#node-list)) |
 
 Other options: `--config PATH` (another settings file), `--setup`, `--show-config`, `--probe`, `--version`, and `-v` / `--verbose` (debug logging, which includes message text).
 

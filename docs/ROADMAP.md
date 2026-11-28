@@ -23,10 +23,7 @@ Each of these still needs a pass on the live installation; see the checklist in 
 
 ## Next milestone
 
-1. **Node retention:** include nodes whose `last_heard` value is within the previous five days.
-2. **Favorite retention rule:** include a node if it was heard within five days **or** is a favorite. Favorites remain visible regardless of age.
-
-Bridge-saved favorites are implemented (pending live verification, see [TESTING.md](TESTING.md)).
+Bridge-saved favorites and the node list limit (favorites plus a configurable number of recently heard other nodes, 350 by default, replacing the earlier five-day retention idea) are implemented, pending live verification; see [TESTING.md](TESTING.md).
 
 ## Service and installation
 

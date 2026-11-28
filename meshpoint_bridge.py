@@ -66,6 +66,8 @@ NONCE_ONLY_NODES = 69421   # app asks for the node list only
 CONFIG_KINDS = {0: "device", 1: "position", 2: "power", 3: "network",
                 4: "display", 5: "lora", 6: "bluetooth", 7: "security"}
 MAX_CHANNELS = 8
+DEFAULT_MAX_NODES = 350  # non-favorite nodes sent when the app connects (most recently heard first)
+MESHPOINT_NODE_LIMIT = 500  # how many nodes /api/nodes returns when not asked for a number
 REST_TIMEOUT = aiohttp.ClientTimeout(total=30)  # per REST call; the websocket has no such limit
 EARLY_ACK_HOLD = 30   # seconds to keep an ack that arrived before its send request finished
 DM_HISTORY_MAX = 256  # finished DMs remembered, to recognise duplicate and late acks
@@ -340,6 +342,8 @@ SETTINGS = (
      "Node id to use only when Meshpoint reports none, e.g. !a1b2c3d4 (blank = MAC address)"),
     ("state_dir", "BRIDGE_STATE_DIR", DEFAULT_STATE_DIR, "str",
      "Folder where the bridge saves the favorites set in the app"),
+    ("max_nodes", "BRIDGE_MAX_NODES", DEFAULT_MAX_NODES, "int",
+     "Most recently heard nodes sent when the app connects, not counting favorites (0 = favorites only)"),
 )
 TRUE_WORDS, FALSE_WORDS = ("1", "true", "yes", "on"), ("0", "false", "no", "off")
 
@@ -528,6 +532,8 @@ def load_settings(args, environ=None):
         raise ConfigError(f"BRIDGE_NODE_ID: {args.node_id!r} is not a node id (expected e.g. !a1b2c3d4)")
     if not 0 < args.listen_port < 65536:
         raise ConfigError(f"BRIDGE_LISTEN_PORT: {args.listen_port} is out of range")
+    if args.max_nodes < 0:
+        raise ConfigError(f"BRIDGE_MAX_NODES: {args.max_nodes} cannot be negative")
     return args
 
 
@@ -811,6 +817,7 @@ class Bridge:
         self.env_sig = {}
         self.favorites = Favorites(getattr(args, "state_dir", None))
         self.favorite_misses = set()  # favorites Meshpoint has no record of, so they are not asked for again
+        self.max_nodes = getattr(args, "max_nodes", DEFAULT_MAX_NODES)
         self.my_num = 0            # set from Meshpoint's config in load_config (see resolve_identity)
         self.rx_only = False       # receive-only: nothing from the app is transmitted
         self.identity_source = None
@@ -1161,6 +1168,16 @@ class Bridge:
         md.hw_model = mesh_pb2.HardwareModel.PRIVATE_HW
         return md
 
+    def node_list(self):
+        """The nodes to send when the app connects: every favorite, plus the max_nodes most
+        recently heard of the others."""
+        def heard(num):
+            return to_epoch(pick(self.nodes[num], "last_heard", "lastHeard", "last_seen", "timestamp"))
+        recent = sorted(self.nodes, key=heard, reverse=True)
+        favorites = [n for n in recent if n in self.favorites]
+        others = [n for n in recent if n not in self.favorites][:self.max_nodes]
+        return [(n, self.nodes[n]) for n in favorites + others]
+
     async def send_config(self, c, nonce):
         only_config = nonce == NONCE_ONLY_CONFIG
         only_nodes = nonce == NONCE_ONLY_NODES
@@ -1176,8 +1193,9 @@ class Bridge:
                 await self.to_client(c, config=self.make_config(kind))
             for i in range(MAX_CHANNELS):
                 await self.to_client(c, channel=self.make_channel(i))
+        nodes = [] if only_config else self.node_list()
         if not only_config:
-            for num, d in list(self.nodes.items()):
+            for num, d in nodes:
                 await self.to_client(c, node_info=self.nodeinfo(num, d))
                 env_packet = self.environment_telemetry_packet(num, d)
                 if env_packet is not None:
@@ -1187,9 +1205,11 @@ class Bridge:
         fr.config_complete_id = nonce
         await c.send(fr)
         c.ready = True
+        count = "%d of %d nodes, %d favorites" % (len(nodes), len(self.nodes),
+                                                   sum(n in self.favorites for n, _ in nodes))
         log.info("config sent to client (nonce %s: %s)", nonce,
-                 "settings only" if only_config else "nodes only (%d)" % len(self.nodes) if only_nodes
-                 else "settings + %d nodes" % len(self.nodes))
+                 "settings only" if only_config else "nodes only: " + count if only_nodes
+                 else "settings + " + count)
 
     async def queue_status(self, c, pkt):
         """Tell the app its packet was accepted (the Android app waits for this before sending the next one)."""
@@ -1548,7 +1568,10 @@ class Bridge:
             await asyncio.sleep(5)
 
     async def poll_nodes(self):
-        data = await self.get_json("/api/nodes")
+        path = "/api/nodes"
+        if self.max_nodes >= MESHPOINT_NODE_LIMIT:  # one extra, because our own node is skipped
+            path += "?limit=%d" % (self.max_nodes + 1)
+        data = await self.get_json(path)
         items = data if isinstance(data, list) else pick(data, "nodes", "items", "data", default=[])
         for d in items:
             if str(pick(d, "protocol", default="meshtastic")).lower() == "meshcore":
@@ -1988,6 +2011,12 @@ def run_setup(args):
                 raise ValueError("enter a node ID like !a1b2c3d4; without one the bridge cannot start")
         node = ask(f"Node ID for the app to use ({hint})", current.get("BRIDGE_NODE_ID", ""), check_needed)
 
+    def check_max_nodes(v):
+        if not re.fullmatch(r"[0-9]+", v):
+            raise ValueError("enter a whole number, 0 or more")
+    max_nodes = ask("Number of recently heard nodes to send the app, besides favorites (0 = favorites only)",
+                    current.get("BRIDGE_MAX_NODES") or str(DEFAULT_MAX_NODES), check_max_nodes)
+
     values = dict(current)
     values.update({
         "MESHPOINT_USERNAME": username,
@@ -1997,6 +2026,7 @@ def run_setup(args):
         "BRIDGE_MDNS": "1" if mdns else "0",
         "BRIDGE_RX_ONLY": "1" if rx_only else "0",
         "BRIDGE_NODE_ID": node,
+        "BRIDGE_MAX_NODES": max_nodes,
     })
     try:
         write_env_file(path, values)
@@ -2036,6 +2066,9 @@ def main():
                    help="node id used only when Meshpoint reports none, e.g. !a1b2c3d4 (BRIDGE_NODE_ID)")
     p.add_argument("--state-dir", default=None,
                    help=f"folder for saved favorites (BRIDGE_STATE_DIR, default {DEFAULT_STATE_DIR})")
+    p.add_argument("--max-nodes", type=int, default=None,
+                   help="most recently heard nodes sent when the app connects, besides favorites "
+                        f"(BRIDGE_MAX_NODES, default {DEFAULT_MAX_NODES})")
     p.add_argument("-v", "--verbose", action="store_true", help="debug logging (includes message text)")
     args = p.parse_args()
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,

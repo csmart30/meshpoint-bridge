@@ -92,7 +92,7 @@ The channel list, **including keys**, is reported to any connected app, as a sto
 
 ## `GET /api/nodes`
 
-Polled every 30 seconds. The response is either a list of nodes, or an object with the list under `nodes` \| `items` \| `data`. Entries with `protocol: "meshcore"` are ignored. When an entry is older (by `last_heard`) than what the bridge already has from live events, the newer data is kept.
+Polled every 30 seconds. There is normally no `limit` parameter (v0.8.0 then returns the 500 most recently heard nodes); if `BRIDGE_MAX_NODES` is 500 or higher, the bridge sends `?limit=<BRIDGE_MAX_NODES + 1>`. A connecting app is sent every favorite plus the `BRIDGE_MAX_NODES` (default 350) most recently heard other nodes, ordered by `last_heard`. The response is either a list of nodes, or an object with the list under `nodes` \| `items` \| `data`. Entries with `protocol: "meshcore"` are ignored. When an entry is older (by `last_heard`) than what the bridge already has from live events, the newer data is kept.
 
 | Field | Use |
 | --- | --- |
