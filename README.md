@@ -64,7 +64,7 @@ The bridge presents a virtual Meshtastic node to the phone. Meshpoint remains re
 - Meshpoint dashboard authentication from the settings file (or an interactive prompt when run by hand). The credentials are kept in memory so the bridge can log in again if the dashboard session expires *(not yet live-verified)*.
 - Optional listen-address, client allowlist and mDNS settings (see [Security](#security)).
 - Receive-only mode when Meshpoint has no transmit identity, or when forced (see [Receive-only mode](#receive-only-mode)) *(not yet live-verified)*.
-- Initial configuration and node database exchange with the Meshtastic app. The node list sent on connect is every [favorite](#favorites) plus the most recently heard other nodes, 350 by default *(not yet live-verified)*; see [Node list](#node-list).
+- Initial configuration and node database exchange with the Meshtastic app. The node list sent on connect is every [favorite](#favorites) plus the most recently heard other nodes, 350 by default; see [Node list](#node-list).
 - Text-message TX through Meshpoint's REST API.
 - Text-message RX through Meshpoint's WebSocket.
 - Direct-message acknowledgement tracking when Meshpoint returns a correlatable packet ID and a recipient acknowledgement is observed.
