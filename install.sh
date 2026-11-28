@@ -9,6 +9,7 @@
 # What it sets up:
 #   /opt/meshpoint-bridge/                    program files and a Python venv (owned by root)
 #   /etc/meshpoint-bridge/bridge.env          settings + dashboard password (mode 600, service user)
+#   /var/lib/meshpoint-bridge/                favorites set in the app (created when the service starts)
 #   /etc/systemd/system/meshpoint-bridge.service
 #   a 'meshpoint-bridge' system user with no login shell and no sudo rights
 set -euo pipefail
@@ -18,6 +19,7 @@ SERVICE_USER=meshpoint-bridge
 INSTALL_DIR=/opt/meshpoint-bridge
 CONF_DIR=/etc/meshpoint-bridge
 CONF_FILE="$CONF_DIR/bridge.env"
+STATE_DIR=/var/lib/meshpoint-bridge
 UNIT_DST=/etc/systemd/system/$SERVICE.service
 MARKER=.installed-by-install-sh
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -61,9 +63,18 @@ uninstall() {
         fi
     fi
 
+    if [[ -e "$STATE_DIR" ]]; then
+        if confirm "Delete the saved favorites in $STATE_DIR?"; then
+            rm -rf "$STATE_DIR"
+            say "Favorites deleted"
+        else
+            say "Favorites kept in $STATE_DIR"
+        fi
+    fi
+
     if getent passwd "$SERVICE_USER" >/dev/null; then
-        if [[ -e "$CONF_DIR" ]]; then
-            say "Keeping the $SERVICE_USER user because it still owns $CONF_DIR"
+        if [[ -e "$CONF_DIR" || -e "$STATE_DIR" ]]; then
+            say "Keeping the $SERVICE_USER user because it still owns files that were kept"
         else
             userdel "$SERVICE_USER" 2>/dev/null || warn "could not remove user $SERVICE_USER"
             say "Removed user $SERVICE_USER"
@@ -198,6 +209,6 @@ EOF
 case "${1:-}" in
     --uninstall) uninstall ;;
     "" | --install) do_install ;;
-    -h | --help) sed -n '3,14p' "$0" ;;
+    -h | --help) sed -n '3,15p' "$0" ;;
     *) die "unknown option $1 (use --uninstall, or no option to install)" ;;
 esac

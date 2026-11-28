@@ -15,6 +15,7 @@ Where the bridge accepts several field names (written `a | b`), it uses the firs
 | `POST` | `/api/auth/login` | Dashboard login | Yes, when the dashboard requires a login |
 | `GET` | `/api/config` | Identity, radio settings, channels, own position; also the login check | Yes |
 | `GET` | `/api/nodes` | Node list, polled every 30 seconds | Yes |
+| `GET` | `/api/nodes/{node_id}` | One favorite that is not in the node list | No (best effort) |
 | `GET` | `/api/device/status` | Meshpoint version, logged at startup | No (best effort) |
 | `POST` | `/api/messages/send` | Send a text message | Yes, unless receive-only |
 | `POST` | `/api/config/nodeinfo/send` | Broadcast Meshpoint's NodeInfo | No (see [Open items](#open-items)) |
@@ -107,6 +108,10 @@ Polled every 30 seconds. The response is either a list of nodes, or an object wi
 | `latest_battery` \| `battery_level`, `latest_voltage` \| `voltage`, `latest_channel_util` \| `channel_utilization`, `latest_air_util` \| `air_util_tx` | Device metrics. |
 | `latest_temperature` \| `temperature`, `latest_humidity` \| `humidity` | Environment telemetry. |
 
+## `GET /api/nodes/{node_id}`
+
+`{node_id}` is 8 lower-case hex digits. Requested only for a favorite saved by the bridge that `/api/nodes` has not returned (it lists only the most recently heard nodes). The response is read with the same fields as an `/api/nodes` entry; `latest_*` fields may be absent. A `404` means Meshpoint has no record of the node, and it is not asked for again until the app favorites it again or the bridge restarts. Other failures are retried at the next node poll.
+
 ## `GET /api/device/status`
 
 Optional. `firmware_version` \| `version` is logged at startup so test and bug reports carry the Meshpoint version. Failure is ignored.
@@ -191,8 +196,8 @@ Routing packets are matched to DMs the app sent, by `request_id` against the `pa
 
 These affect the contract and are tracked on the Meshpoint side or in this repository:
 
-1. **Scoped credentials.** The bridge needs the dashboard admin password today. A token or role limited to `GET /api/config`, `GET /api/nodes`, `POST /api/messages/send` and `/ws` would reduce the risk of storing it.
+1. **Scoped credentials.** The bridge needs the dashboard admin password today. A token or role limited to `GET /api/config`, `GET /api/nodes`, `GET /api/nodes/{node_id}`, `POST /api/messages/send`, `POST /api/config/nodeinfo/send` and `/ws` would reduce the risk of storing it.
 2. **Reply and tapback fields.** WebSocket text events from v0.7.9 do not include the reply ID or emoji flag, so replies and tapbacks reach the app as plain messages. The bridge already reads `reply_id` and `emoji` if they are added.
 3. **Inbound DM acknowledgements.** Acknowledging DMs sent *to* the Meshpoint is done by Meshpoint's radio stack, not the bridge. On v0.7.9 Meshpoint logs sending the routing ack, but senders do not appear to accept it.
 4. **NodeInfo request/reply** ([#171](https://github.com/KMX415/meshpoint/issues/171)) and **traceroute** ([#170](https://github.com/KMX415/meshpoint/issues/170)) have no API yet. The bridge reports traceroute as unsupported; NodeInfo requests are reported to the app as unsupported (`BAD_REQUEST`), and the bridge still calls `POST /api/config/nodeinfo/send` as a broadcast fallback.
-5. **No configuration writes.** Settings changes the app sends (`set_config`, favorites, contacts) are not applied, because there is no API for them and the dashboard is the place to change Meshpoint settings. The bridge refuses them with the routing error `NOT_AUTHORIZED`, so the app does not keep a change that was never made.
+5. **No configuration writes.** Settings changes the app sends (`set_config`, contacts) are not applied, because there is no API for them and the dashboard is the place to change Meshpoint settings. The bridge refuses them with the routing error `NOT_AUTHORIZED`, so the app does not keep a change that was never made. Favorites are the exception: the bridge saves them itself, without calling Meshpoint.

@@ -72,7 +72,8 @@ The bridge presents a virtual Meshtastic node to the phone. Meshpoint remains re
 - "Exchange user info" from the app is reported as unsupported (`BAD_REQUEST`), because Meshpoint cannot send a direct NodeInfo request yet. As a fallback, Meshpoint broadcasts its own NodeInfo to the mesh (at most once every 5 minutes); see [Exchange user info](#exchange-user-info).
 - Device-metric forwarding for battery percentage, voltage, channel utilization, and transmit airtime utilization when Meshpoint supplies those values. Hop count and battery percentage have been observed in the native app; the other metrics still need individual live verification.
 - Environmental temperature and relative-humidity forwarding through Meshtastic `TELEMETRY_APP`; both have been verified in the native app and matched Meshpoint readings.
-- Read-only responses to selected admin queries. Settings changes from the app (owner name, config, channels, favorites, contacts, time) are not applied and are refused with `NOT_AUTHORIZED`; see [Settings changes from the app](#settings-changes-from-the-app).
+- Favorites set in the app are saved by the bridge and survive reconnects and restarts; see [Favorites](#favorites).
+- Read-only responses to selected admin queries. Other settings changes from the app (owner name, config, channels, contacts, time) are not applied and are refused with `NOT_AUTHORIZED`; see [Settings changes from the app](#settings-changes-from-the-app).
 - The node ID shown in the app always matches the ID Meshpoint transmits with (see [Node identity](#node-identity)) *(not yet live-verified)*.
 - Nodes whose reported position is exactly 0,0 are treated as having no GPS position and are shown without a map pin *(not yet live-verified)*.
 - Receive-side support for replies and tapbacks: if a Meshpoint event carries a reply ID or tapback flag, it is forwarded to the app. Meshpoint does not currently include these fields (see limitations below), so for now replies and tapbacks from the mesh appear in the app as ordinary text messages.
@@ -85,11 +86,10 @@ Items marked *not yet live-verified* were added in a hardening update. They are 
 The following are **not implemented yet**:
 
 - Five-day node-list retention with older nodes retained only when locally favorited.
-- Persisting favorite/unfavorite actions from the native Meshtastic app to a bridge-local favorites file. The current bridge refuses `set_favorite_node`, so favorites set in the app are lost when the app reconnects.
 - Increase support for more Meshtastic packet types and administration operations (traceroute, direct node info exchanges). Both need Meshpoint support first.
 - Replies and tapbacks in either direction. A `--probe` capture on November 11, 2026 showed that Meshpoint's WebSocket events do not include the Meshtastic `reply_id` or `emoji` (tapback) fields, so a tapback arrives as a plain text packet containing the emoji. Meshpoint's `POST /api/messages/send` request also has no fields for them, so replies and tapbacks sent from the phone go out as plain text. This needs a change in Meshpoint; an issue is being raised on the Meshpoint repository.
 
-The planned favorite list will be managed by the bridge and will be independent of Meshpoint dashboard favorites. The intended retention rule is: include nodes heard in the previous five days **or** nodes favorited locally through the Meshtastic app.
+The intended retention rule is: include nodes heard in the previous five days **or** [favorites](#favorites).
 
 See [docs/ROADMAP.md](docs/ROADMAP.md) for the development plan, [docs/TESTING.md](docs/TESTING.md) for the current hardware test record, and [docs/API_CONTRACT.md](docs/API_CONTRACT.md) for every Meshpoint API endpoint and field the bridge depends on.
 
@@ -117,7 +117,7 @@ sudo ./install.sh
 
 1. creates a `meshpoint-bridge` system user (no login shell, no sudo rights);
 2. copies the program to `/opt/meshpoint-bridge` and builds a Python environment there from the pinned `requirements.txt`;
-3. runs `--setup`, which asks for the dashboard username and password (and checks they work), shows the Meshpoint node ID the app will see, asks for the listen address, the client allowlist, mDNS and receive-only mode, and saves them to `/etc/meshpoint-bridge/bridge.env` (mode 600, readable only by the service user);
+3. runs `--setup`, which asks for the dashboard username and password (and checks they work), shows the Meshpoint node ID the app will see, asks for the listen address, the client allowlist, mDNS and receive-only mode, and saves them to `/etc/meshpoint-bridge/bridge.env` (mode 600, readable only by the service user). Favorites set in the app are saved separately, in `/var/lib/meshpoint-bridge/`;
 4. installs, enables and starts `meshpoint-bridge.service`, which starts after Meshpoint at boot.
 
 If a bridge you started by hand is still running, the installer offers to stop it so the service can use port `4403`. An earlier manual install in `/opt/meshpoint-bridge` is upgraded in place: its program files and venv are replaced, other files there are left alone.
@@ -129,7 +129,7 @@ If a bridge you started by hand is still running, the installer offers to stop i
 | Change settings | `sudo /opt/meshpoint-bridge/venv/bin/python /opt/meshpoint-bridge/meshpoint_bridge.py --setup`, then `sudo systemctl restart meshpoint-bridge` |
 | Show the settings in effect | `sudo -u meshpoint-bridge /opt/meshpoint-bridge/venv/bin/python /opt/meshpoint-bridge/meshpoint_bridge.py --show-config` |
 | Upgrade | `git pull`, then `sudo ./install.sh` again (settings are kept) |
-| Uninstall | `sudo /opt/meshpoint-bridge/install.sh --uninstall` (asks before deleting the settings) |
+| Uninstall | `sudo /opt/meshpoint-bridge/install.sh --uninstall` (asks before deleting the settings and the saved favorites) |
 
 The service restarts automatically if it fails, waiting longer between attempts (up to 5 minutes) while Meshpoint is unavailable. It does **not** restart after a settings or password error (exit code 78), because retrying a wrong password would count toward the dashboard lockout: fix it with `--setup` and restart the service. Meshpoint locks dashboard logins for 5 minutes after 5 failed attempts; `--setup` stops after 3 wrong passwords, so wait a few minutes before a second attempt.
 
@@ -187,11 +187,19 @@ This deliberately differs from a stock Meshtastic node with transmit disabled: t
 
 Meshpoint cannot yet send a direct NodeInfo request to one node and wait for its reply. When you use "Exchange user info" in the app, the bridge tells the app the request failed (routing error `BAD_REQUEST`), so the app does not show a direct exchange that never happened. As a fallback it still asks Meshpoint to broadcast its own NodeInfo to the mesh, at most once every 5 minutes, so other nodes learn the Meshpoint's name and public key. If the other node sends its NodeInfo in return, or it is heard later, it appears in the app straight away. In receive-only mode nothing is broadcast.
 
+## Favorites
+
+Favoriting or unfavoriting a node in the app is saved by the bridge in `favorites.json` in its state folder (`/var/lib/meshpoint-bridge/`) and acknowledged once it is on disk. Favorites are marked as such in the node list sent to the app, and a favorite that has dropped out of Meshpoint's list of recently heard nodes is looked up individually, so it stays in the app. The iPhone app favorites a node before sending it a direct message, so nodes you message become favorites too.
+
+These favorites belong to the bridge. They are separate from the star in the Meshpoint dashboard (which is stored in your browser) and have no effect on how Meshpoint routes or relays.
+
+If the favorites cannot be saved, or the file cannot be read, the change is refused like any other settings change and the log says why. An unreadable file is left untouched. When running the bridge by hand without write access to the state folder, point `--state-dir` somewhere else.
+
 ## Settings changes from the app
 
-The bridge does not apply settings changes sent from the Meshtastic app: owner name, radio and module config, channels, favorites, contacts and time. Meshpoint has no API for them, and its settings belong in the Meshpoint dashboard. The bridge refuses each change with the routing error `NOT_AUTHORIZED`, the same error firmware uses when it refuses an admin change.
+The bridge does not apply other settings changes sent from the Meshtastic app: owner name, radio and module config, channels, contacts and time. Favorite changes addressed to any other node (remote administration) are not sent either. Meshpoint has no API for them, and its settings belong in the Meshpoint dashboard. The bridge refuses each change with the routing error `NOT_AUTHORIZED`, the same error firmware uses when it refuses an admin change.
 
-The app (tested with iPhone app 2.7.28) shows no error message for this. A renamed node keeps its real name: after saving, the app still shows Meshpoint's name. Favorites are different, because the app updates its own copy first: a node favorited from the node list stays starred until the app is closed or reconnects, and the automatic favorite before a DM is gone as soon as the node list reloads. Connecting and sending messages work normally, including DMs (that automatic favorite is refused but the message is still sent).
+The app (tested with iPhone app 2.7.28) shows no error message for this. A renamed node keeps its real name: after saving, the app still shows Meshpoint's name. Connecting and sending messages work normally, including DMs.
 
 ## Settings
 
@@ -208,12 +216,13 @@ Settings are read from `/etc/meshpoint-bridge/bridge.env` at every start (see [`
 | `BRIDGE_ADVERTISE_IP` | `--advertise-ip` | automatic | Advertise only this IPv4 address via mDNS |
 | `BRIDGE_RX_ONLY` | `--rx-only` | `0` | Receive-only mode |
 | `BRIDGE_NODE_ID` | `--node-id` | blank | Node ID used only when Meshpoint reports none (setup asks for it only then) |
+| `BRIDGE_STATE_DIR` | `--state-dir` | `/var/lib/meshpoint-bridge` | Where [favorites](#favorites) are saved. The service can only write to the default |
 
 Other options: `--config PATH` (another settings file), `--setup`, `--show-config`, `--probe`, `--version`, and `-v` / `--verbose` (debug logging, which includes message text).
 
 ## Security
 
-**Network access.** Like a stock Meshtastic node, the bridge's TCP API on port `4403` has no authentication: any device that can reach it can connect as a client. This matches how the Meshtastic app expects to connect (it has no way to send a password). Run it only on a trusted LAN and never expose port `4403` to the internet. Unlike a real node, the bridge answers admin requests read-only and refuses changes, so a connected client cannot change radio or Meshpoint settings.
+**Network access.** Like a stock Meshtastic node, the bridge's TCP API on port `4403` has no authentication: any device that can reach it can connect as a client. This matches how the Meshtastic app expects to connect (it has no way to send a password). Run it only on a trusted LAN and never expose port `4403` to the internet. Unlike a real node, the only change the bridge accepts is to its own favorites list; a connected client cannot change radio or Meshpoint settings.
 
 To limit exposure:
 

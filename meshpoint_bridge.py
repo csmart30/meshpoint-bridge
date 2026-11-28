@@ -52,6 +52,8 @@ __version__ = "0.1.0"
 DEFAULT_CONFIG = "/etc/meshpoint-bridge/bridge.env"
 SERVICE_USER = "meshpoint-bridge"
 SERVICE_UNIT = "/etc/systemd/system/meshpoint-bridge.service"
+DEFAULT_STATE_DIR = "/var/lib/meshpoint-bridge"  # created by the service unit (StateDirectory=)
+FAVORITES_FILE = "favorites.json"
 # Exit codes (the systemd unit restarts on failure, except for EXIT_CONFIG: retrying a bad
 # setting or a wrong password every few seconds would only trip the dashboard lockout).
 EXIT_CONFIG = 78   # EX_CONFIG: fix the settings, then start again
@@ -336,6 +338,8 @@ SETTINGS = (
      "Receive-only: never transmit, reject sends from the app (1/0)"),
     ("node_id", "BRIDGE_NODE_ID", None, "str",
      "Node id to use only when Meshpoint reports none, e.g. !a1b2c3d4 (blank = MAC address)"),
+    ("state_dir", "BRIDGE_STATE_DIR", DEFAULT_STATE_DIR, "str",
+     "Folder where the bridge saves the favorites set in the app"),
 )
 TRUE_WORDS, FALSE_WORDS = ("1", "true", "yes", "on"), ("0", "false", "no", "off")
 
@@ -572,6 +576,78 @@ def resolve_identity(tx, configured_id=None, force_rx_only=False, mac_fn=mac_nod
                       "Set BRIDGE_NODE_ID in the settings file, or enable transmit on the Meshpoint.")
 
 
+# ----------------------------------------------------------------- favorites
+class Favorites:
+    """Node numbers marked as favorites in the app, kept in a small JSON file in the state folder.
+    A change counts only once it is on disk. A file that cannot be understood is left untouched."""
+
+    def __init__(self, state_dir=None):
+        self.path = os.path.join(state_dir, FAVORITES_FILE) if state_dir else None
+        self.nums = set()
+        self.usable = self.path is not None
+        if self.usable:
+            self.load()
+
+    def __contains__(self, num):
+        return num in self.nums
+
+    def load(self):
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                entries = json.load(f)["favorites"]
+            if not isinstance(entries, list) or not all(
+                    isinstance(v, str) and re.fullmatch(r"![0-9a-f]{8}", v) for v in entries):
+                raise ValueError('"favorites" must be a list of node ids like !a1b2c3d4')
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            self.usable = False
+            log.error("cannot read favorites from %s (%s): favorites are off until it is fixed or removed",
+                      self.path, e)
+            return
+        self.nums = {int(v[1:], 16) for v in entries}
+        log.info("loaded %d favorites from %s", len(self.nums), self.path)
+
+    def set(self, num, favorite):
+        """Add or remove a favorite. True if the saved list now says so, False if it could not be saved."""
+        if not self.usable:
+            return False
+        nums = self.nums | {num} if favorite else self.nums - {num}
+        if nums == self.nums:  # the app favorites a node again before every DM
+            return True
+        try:
+            self.save(nums)
+        except OSError as e:
+            log.warning("could not save favorites to %s: %s", self.path, e)
+            return False
+        self.nums = nums
+        log.info("favorite %s: %s (%d saved)", "added" if favorite else "removed", node_id(num), len(nums))
+        return True
+
+    def save(self, nums):
+        """Replace the file atomically. When run as root, it keeps the folder's owner (the service user)."""
+        directory = os.path.dirname(os.path.abspath(self.path))
+        os.makedirs(directory, mode=0o750, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=directory, prefix=".favorites-")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                if os.geteuid() == 0:
+                    st = os.stat(directory)
+                    os.fchown(f.fileno(), st.st_uid, st.st_gid)
+                os.fchmod(f.fileno(), 0o640)
+                json.dump({"favorites": [node_id(n) for n in sorted(nums)]}, f, indent=1)
+                f.write("\n")
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, self.path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+
+
 # ----------------------------------------------------------------- TX body
 def build_tx_body(text, dest, channel, want_ack=False):
     """Body for POST /api/messages/send (SendRequest in Meshpoint's OpenAPI schema).
@@ -733,6 +809,8 @@ class Bridge:
         self.nodes = {}
         self.node_sig = {}
         self.env_sig = {}
+        self.favorites = Favorites(getattr(args, "state_dir", None))
+        self.favorite_misses = set()  # favorites Meshpoint has no record of, so they are not asked for again
         self.my_num = 0            # set from Meshpoint's config in load_config (see resolve_identity)
         self.rx_only = False       # receive-only: nothing from the app is transmitted
         self.identity_source = None
@@ -892,6 +970,7 @@ class Bridge:
             ni.user.long_name = trunc_utf8(pick(d, "long_name", "longName", "name", default=node_id(num)), 39)
             ni.user.short_name = trunc_utf8(pick(d, "short_name", "shortName", default=node_id(num)[-4:]), 4)
         ni.user.hw_model = mesh_pb2.HardwareModel.PRIVATE_HW
+        ni.is_favorite = num in self.favorites
         if num != self.my_num:
             try:
                 ni.user.hw_model = int(pick(d, "hardware_model", "hw_model", default=255))
@@ -1122,16 +1201,25 @@ class Bridge:
         await self.to_client(c, queueStatus=qs)
 
     async def handle_admin(self, c, pkt):
-        """Answer the read-only admin requests the app makes. Settings changes are not applied
-        (use the Meshpoint dashboard), so they are refused with NOT_AUTHORIZED, the same error
-        firmware uses when it refuses an admin change. The app shows no error for this, but it
-        does not keep the change (e.g. the old name or favorite state remains)."""
+        """Answer the read-only admin requests the app makes, and save favorites. Other settings
+        changes are not applied (use the Meshpoint dashboard), so they are refused with
+        NOT_AUTHORIZED, the same error firmware uses when it refuses an admin change. The app shows
+        no error for this, but it does not keep the change (e.g. the old name remains)."""
         am = admin_pb2.AdminMessage()
         try:
             am.ParseFromString(pkt.decoded.payload)
         except DecodeError:
             return
         which = am.WhichOneof("payload_variant")
+        # Favorites live in the bridge, so only requests addressed to this node can be applied.
+        local_favorite = which in ("set_favorite_node", "remove_favorite_node") and pkt.to == self.my_num
+        if local_favorite:
+            num = getattr(am, which)
+            if num not in (0, BROADCAST) and self.favorites.set(num, which == "set_favorite_node"):
+                self.favorite_misses.discard(num)
+                if pkt.want_ack or pkt.decoded.want_response:
+                    await self.to_client(c, packet=self.ack_for(pkt))
+                return
         resp = admin_pb2.AdminMessage()
         answered = True
         if which == "get_owner_request":
@@ -1154,7 +1242,9 @@ class Bridge:
         if is_change:
             # set_time_only arrives on every connect; not worth an INFO line each time
             (log.debug if which == "set_time_only" else log.info)(
-                "admin: %s refused (NOT_AUTHORIZED) - change settings in the Meshpoint dashboard instead", which)
+                "admin: %s refused (NOT_AUTHORIZED) - %s", which,
+                "the favorite could not be saved" if local_favorite
+                else "change settings in the Meshpoint dashboard instead")
         else:
             log.info("admin: %s not supported", which)
         if not (pkt.want_ack or pkt.decoded.want_response):
@@ -1485,6 +1575,28 @@ class Bridge:
                 env_packet = self.environment_telemetry_packet(num, d)
                 if env_packet is not None:
                     self.broadcast(packet=env_packet)
+        await self.fetch_missing_favorites()
+
+    async def fetch_missing_favorites(self):
+        """/api/nodes returns only the most recently heard nodes: ask for older favorites one by one."""
+        for num in sorted(self.favorites.nums - self.nodes.keys() - self.favorite_misses - {self.my_num}):
+            try:
+                status, body = await self.call("GET", "/api/nodes/%08x" % num)
+                if status == 404:
+                    self.favorite_misses.add(num)
+                    log.debug("favorite %s: Meshpoint has no record of it", node_id(num))
+                    continue
+                if status >= 300:
+                    log.debug("favorite %s: lookup returned %s", node_id(num), status)
+                    continue
+                d = json.loads(body)
+                if not isinstance(d, dict) or str(pick(d, "protocol", default="meshtastic")).lower() == "meshcore":
+                    self.favorite_misses.add(num)
+                    continue
+                self.nodes[num], self.node_sig[num] = d, signature(d, NODE_SIG_KEYS)
+                self.broadcast(node_info=self.nodeinfo(num, d))
+            except Exception as e:  # noqa - one failed lookup must not stop node polling
+                log.debug("favorite %s: lookup failed: %r", node_id(num), e)
 
     async def nodes_loop(self):
         while True:
@@ -1922,6 +2034,8 @@ def main():
                    help="receive-only: never transmit (BRIDGE_RX_ONLY=1)")
     p.add_argument("--node-id", default=None,
                    help="node id used only when Meshpoint reports none, e.g. !a1b2c3d4 (BRIDGE_NODE_ID)")
+    p.add_argument("--state-dir", default=None,
+                   help=f"folder for saved favorites (BRIDGE_STATE_DIR, default {DEFAULT_STATE_DIR})")
     p.add_argument("-v", "--verbose", action="store_true", help="debug logging (includes message text)")
     args = p.parse_args()
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
