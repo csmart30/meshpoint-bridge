@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Message history sent when the app connects (live-verified, see docs/TESTING.md)
+
+- The bridge saves received text messages, and those sent from the app, and sends them again when the app connects: the last 25 per channel, 40 per favorite and 4 per other node for direct messages, your own included, oldest first. The app ignores messages it already has, so only unseen ones are added and notified.
+- New settings `BRIDGE_CHANNEL_HISTORY`, `BRIDGE_FAVORITE_DM_HISTORY` and `BRIDGE_OTHER_DM_HISTORY` (`0` turns that kind off).
+- Message text is now stored on disk, unencrypted, in `messages.json` in the state folder (readable only by the service user). Any client that connects receives it. `--uninstall` asks before deleting it.
+
 ### Shorter node list (partly live-verified, see docs/TESTING.md)
 
 - When the app connects, it is now sent every favorite plus the most recently heard other nodes (350 by default, new `BRIDGE_MAX_NODES` / `--max-nodes` setting), instead of every node the bridge knows about. `--setup` asks for the number, keeping the saved value (350 on a new install) if you press Enter. Nodes heard while connected are still forwarded. Nodes the app saved earlier are not removed from the app.

@@ -9,7 +9,7 @@
 # What it sets up:
 #   /opt/meshpoint-bridge/                    program files and a Python venv (owned by root)
 #   /etc/meshpoint-bridge/bridge.env          settings + dashboard password (mode 600, service user)
-#   /var/lib/meshpoint-bridge/                favorites set in the app (created when the service starts)
+#   /var/lib/meshpoint-bridge/                favorites and message history (created when the service starts)
 #   /etc/systemd/system/meshpoint-bridge.service
 #   a 'meshpoint-bridge' system user with no login shell and no sudo rights
 set -euo pipefail
@@ -64,11 +64,11 @@ uninstall() {
     fi
 
     if [[ -e "$STATE_DIR" ]]; then
-        if confirm "Delete the saved favorites in $STATE_DIR?"; then
+        if confirm "Delete the saved favorites and message history in $STATE_DIR?"; then
             rm -rf "$STATE_DIR"
-            say "Favorites deleted"
+            say "Favorites and message history deleted"
         else
-            say "Favorites kept in $STATE_DIR"
+            say "Favorites and message history kept in $STATE_DIR"
         fi
     fi
 
