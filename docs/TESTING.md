@@ -96,3 +96,15 @@ Partly tested on November 28, 2026 (iPhone app, Meshpoint 0.8.0); unchecked item
 - [ ] **Uninstall:** `--uninstall` asks before deleting the favorites.
 - [ ] **Node list limit:** with the app's node database cleared, connect; the log reports the number of nodes sent (at most 350 plus favorites) and the app shows that many, including an old favorite. A node heard afterwards still appears. Change `BRIDGE_MAX_NODES`, restart, and confirm the count follows. *Nov 28: with the limit at 50, each connect logged 50 nodes plus the favorites. After changing it to 150, the log reported 150 plus one favorite and the app, with its node database cleared, showed about that many. Still to check: a node heard afterwards, and a favorite old enough to fall outside the limit.*
 - [ ] **Node limit in setup:** `--setup` asks for the number of nodes, showing the saved value; Enter keeps it, a new number is saved and used after a restart, and anything but a whole number is asked again. *Nov 28: a new number (150) entered in setup was saved and used, and pressing Enter on a later run kept it. Still to check: invalid input (covered by unit tests).*
+
+## Message history
+
+Tested on November 28, 2026 (iPhone app). Unit tests cover the limits, ordering, saving and loading, what is recorded and what is sent on connect.
+
+- [x] **Missed messages:** disconnect the app, send it a channel message and a DM from another node, reconnect. Both appear with their original times, and each shows a notification. *Nov 28: a missed message appeared with a notification and unread marker, showing the time the Meshpoint received it.*
+- [x] **No repeat notifications:** reconnect again, and restart the service and reconnect. Nothing is duplicated and nothing notifies or becomes unread. *Nov 28: reconnecting caused no duplicates or new notifications, and messages stayed read. After a service restart, reconnecting loaded the messages as usual, with no duplicates or new notifications.*
+- [x] **Own messages:** messages sent from the app are not duplicated or marked unread after reconnecting. *Nov 28: messages sent from the app stayed single and read, and kept their delivered status across disconnects while the app kept its data.*
+- [x] **Cleared database:** clear the app's node database and messages, reconnect. Saved messages return in order; DMs (sent and received) are in the right conversation, not in a channel. Note how restored sent messages show their delivery status. *Nov 28: messages returned in order, in the right DMs and channels, all as new, with notifications for DMs. Messages sent from the app showed as "Not delivered", which happened only after clearing the app's data.*
+- [x] **Limits:** with small limits set, only that many per channel and per DM conversation are restored, favorites using their own limit. *Nov 28: after changing the limits, only the limited number of messages was restored.*
+- [x] **Last heard:** after a replay, senders' "last heard" in the app is not older than before. *Nov 28: senders showed the correct last heard time.*
+

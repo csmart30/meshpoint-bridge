@@ -73,6 +73,7 @@ The bridge presents a virtual Meshtastic node to the phone. Meshpoint remains re
 - Device-metric forwarding for battery percentage, voltage, channel utilization, and transmit airtime utilization when Meshpoint supplies those values. Hop count and battery percentage have been observed in the native app; the other metrics still need individual live verification.
 - Environmental temperature and relative-humidity forwarding through Meshtastic `TELEMETRY_APP`; both have been verified in the native app and matched Meshpoint readings.
 - Favorites set in the app are saved by the bridge and survive reconnects and restarts; see [Favorites](#favorites).
+- Recent channel messages and direct messages are saved by the bridge and sent again when the app connects, so messages that arrived while it was disconnected appear; see [Message history](#message-history).
 - Read-only responses to selected admin queries. Other settings changes from the app (owner name, config, channels, contacts, time) are not applied and are refused with `NOT_AUTHORIZED`; see [Settings changes from the app](#settings-changes-from-the-app).
 - The node ID shown in the app always matches the ID Meshpoint transmits with (see [Node identity](#node-identity)) *(not yet live-verified)*.
 - Nodes whose reported position is exactly 0,0 are treated as having no GPS position and are shown without a map pin *(not yet live-verified)*.
@@ -114,7 +115,7 @@ sudo ./install.sh
 
 1. creates a `meshpoint-bridge` system user (no login shell, no sudo rights);
 2. copies the program to `/opt/meshpoint-bridge` and builds a Python environment there from the pinned `requirements.txt`;
-3. runs `--setup`, which asks for the dashboard username and password (and checks they work), shows the Meshpoint node ID the app will see, asks for the listen address, the client allowlist, mDNS, receive-only mode and the number of nodes to send the app (see [Node list](#node-list)), and saves them to `/etc/meshpoint-bridge/bridge.env` (mode 600, readable only by the service user). Favorites set in the app are saved separately, in `/var/lib/meshpoint-bridge/`;
+3. runs `--setup`, which asks for the dashboard username and password (and checks they work), shows the Meshpoint node ID the app will see, asks for the listen address, the client allowlist, mDNS, receive-only mode and the number of nodes to send the app (see [Node list](#node-list)), and saves them to `/etc/meshpoint-bridge/bridge.env` (mode 600, readable only by the service user). Favorites and message history are saved separately, in `/var/lib/meshpoint-bridge/`;
 4. installs, enables and starts `meshpoint-bridge.service`, which starts after Meshpoint at boot.
 
 If a bridge you started by hand is still running, the installer offers to stop it so the service can use port `4403`. An earlier manual install in `/opt/meshpoint-bridge` is upgraded in place: its program files and venv are replaced, other files there are left alone.
@@ -126,7 +127,7 @@ If a bridge you started by hand is still running, the installer offers to stop i
 | Change settings | `sudo /opt/meshpoint-bridge/venv/bin/python /opt/meshpoint-bridge/meshpoint_bridge.py --setup`, then `sudo systemctl restart meshpoint-bridge` |
 | Show the settings in effect | `sudo -u meshpoint-bridge /opt/meshpoint-bridge/venv/bin/python /opt/meshpoint-bridge/meshpoint_bridge.py --show-config` |
 | Upgrade | `git pull`, then `sudo ./install.sh` again (settings are kept) |
-| Uninstall | `sudo /opt/meshpoint-bridge/install.sh --uninstall` (asks before deleting the settings and the saved favorites) |
+| Uninstall | `sudo /opt/meshpoint-bridge/install.sh --uninstall` (asks before deleting the settings, and the saved favorites and messages) |
 
 The service restarts automatically if it fails, waiting longer between attempts (up to 5 minutes) while Meshpoint is unavailable. It does **not** restart after a settings or password error (exit code 78), because retrying a wrong password would count toward the dashboard lockout: fix it with `--setup` and restart the service. Meshpoint locks dashboard logins for 5 minutes after 5 failed attempts; `--setup` stops after 3 wrong passwords, so wait a few minutes before a second attempt.
 
@@ -198,6 +199,34 @@ These favorites belong to the bridge. They are separate from the star in the Mes
 
 If the favorites cannot be saved, or the file cannot be read, the change is refused like any other settings change and the log says why. An unreadable file is left untouched. When running the bridge by hand without write access to the state folder, point `--state-dir` somewhere else.
 
+## Message history
+
+The bridge saves text messages as it receives them, whether or not the app is connected, and the messages you send from the app. Each time the app connects, after the node list, it sends them again, oldest first:
+
+| Conversation | Messages sent (your own included in the count) | Setting |
+| --- | --- | --- |
+| Each enabled channel | last 25 | `BRIDGE_CHANNEL_HISTORY` |
+| Direct messages with each favorite | last 40 | `BRIDGE_FAVORITE_DM_HISTORY` |
+| Direct messages with each other node | last 4 | `BRIDGE_OTHER_DM_HISTORY` |
+
+There is no limit on the number of favorites or other conversations. `0` sends none of that kind. `--setup` does not ask for these: edit `/etc/meshpoint-bridge/bridge.env` and restart the service.
+
+Messages keep their original packet ID and time. The iPhone app ignores a message it already has, so only messages it has not seen are added and notified (checked in the app's 2.7.28 source and on a live installation). This has consequences:
+
+- A message you delete in the app comes back, as new, while the bridge still has it among those it sends.
+- After reinstalling the app or clearing its database, every saved message is new, so expect many notifications once.
+- A message you sent that the app no longer has is restored without its delivery status, and the iPhone app shows it as "Not delivered".
+
+Limits:
+
+- History starts when the bridge is upgraded, and misses whatever is sent or received while the bridge is stopped. It does not read Meshpoint's own message history.
+- Messages sent from the Meshpoint dashboard are not included.
+- A channel's history is tied to its name and key. Renaming the channel or changing the key starts a new history, and disabled channels are not sent.
+- Direct messages are kept up to the larger of the two direct-message limits, so favoriting a node later shows its earlier messages.
+- A message you sent to a node Meshpoint has no record of is not sent back to the app.
+
+The messages are stored **unencrypted** in `messages.json` in the state folder, readable only by the service user. If the file cannot be read, it is left untouched and history is off; if it cannot be written, messages are kept only until the bridge stops. Both are logged. To erase the history, stop the service, delete the file and start the service. To keep none, set all three settings to `0` and restart, which also empties the file.
+
 ## Settings changes from the app
 
 The bridge does not apply other settings changes sent from the Meshtastic app: owner name, radio and module config, channels, contacts and time. Favorite changes addressed to any other node (remote administration) are not sent either. Meshpoint has no API for them, and its settings belong in the Meshpoint dashboard. The bridge refuses each change with the routing error `NOT_AUTHORIZED`, the same error firmware uses when it refuses an admin change.
@@ -219,14 +248,19 @@ Settings are read from `/etc/meshpoint-bridge/bridge.env` at every start (see [`
 | `BRIDGE_ADVERTISE_IP` | `--advertise-ip` | automatic | Advertise only this IPv4 address via mDNS |
 | `BRIDGE_RX_ONLY` | `--rx-only` | `0` | Receive-only mode |
 | `BRIDGE_NODE_ID` | `--node-id` | blank | Node ID used only when Meshpoint reports none (setup asks for it only then) |
-| `BRIDGE_STATE_DIR` | `--state-dir` | `/var/lib/meshpoint-bridge` | Where [favorites](#favorites) are saved. The service can only write to the default |
+| `BRIDGE_STATE_DIR` | `--state-dir` | `/var/lib/meshpoint-bridge` | Where [favorites](#favorites) and [message history](#message-history) are saved. The service can only write to the default |
 | `BRIDGE_MAX_NODES` | `--max-nodes` | `350` | Most recently heard nodes sent when the app connects, besides favorites (see [Node list](#node-list)) |
+| `BRIDGE_CHANNEL_HISTORY` | `--channel-history` | `25` | Saved messages per channel sent on connect (see [Message history](#message-history)) |
+| `BRIDGE_FAVORITE_DM_HISTORY` | `--favorite-dm-history` | `40` | Saved direct messages per favorite sent on connect |
+| `BRIDGE_OTHER_DM_HISTORY` | `--other-dm-history` | `4` | Saved direct messages per other node sent on connect |
 
 Other options: `--config PATH` (another settings file), `--setup`, `--show-config`, `--probe`, `--version`, and `-v` / `--verbose` (debug logging, which includes message text).
 
 ## Security
 
 **Network access.** Like a stock Meshtastic node, the bridge's TCP API on port `4403` has no authentication: any device that can reach it can connect as a client. This matches how the Meshtastic app expects to connect (it has no way to send a password). Run it only on a trusted LAN and never expose port `4403` to the internet. Unlike a real node, the only change the bridge accepts is to its own favorites list; a connected client cannot change radio or Meshpoint settings.
+
+**Saved messages.** Any client that connects is sent the [message history](#message-history), including direct messages. That is more than a stock node, which holds only a short queue of undelivered packets in memory. Limit who can connect (below), or set the history settings to `0`.
 
 To limit exposure:
 

@@ -15,7 +15,7 @@ Where the bridge accepts several field names (written `a | b`), it uses the firs
 | `POST` | `/api/auth/login` | Dashboard login | Yes, when the dashboard requires a login |
 | `GET` | `/api/config` | Identity, radio settings, channels, own position; also the login check | Yes |
 | `GET` | `/api/nodes` | Node list, polled every 30 seconds | Yes |
-| `GET` | `/api/nodes/{node_id}` | One favorite that is not in the node list | No (best effort) |
+| `GET` | `/api/nodes/{node_id}` | One favorite or DM partner that is not in the node list | No (best effort) |
 | `GET` | `/api/device/status` | Meshpoint version, logged at startup | No (best effort) |
 | `POST` | `/api/messages/send` | Send a text message | Yes, unless receive-only |
 | `POST` | `/api/config/nodeinfo/send` | Broadcast Meshpoint's NodeInfo | No (see [Open items](#open-items)) |
@@ -110,7 +110,7 @@ Polled every 30 seconds. There is normally no `limit` parameter (v0.8.0 then ret
 
 ## `GET /api/nodes/{node_id}`
 
-`{node_id}` is 8 lower-case hex digits. Requested only for a favorite saved by the bridge that `/api/nodes` has not returned (it lists only the most recently heard nodes). The response is read with the same fields as an `/api/nodes` entry; `latest_*` fields may be absent. A `404` means Meshpoint has no record of the node, and it is not asked for again until the app favorites it again or the bridge restarts. Other failures are retried at the next node poll.
+`{node_id}` is 8 lower-case hex digits. Requested only for a favorite, or a node with saved direct messages, that `/api/nodes` has not returned (it lists only the most recently heard nodes). The response is read with the same fields as an `/api/nodes` entry; `latest_*` fields may be absent. A `404` means Meshpoint has no record of the node, and it is not asked for again until the app favorites or unfavorites it or the bridge restarts. Other failures are retried at the next node poll.
 
 ## `GET /api/device/status`
 
@@ -183,6 +183,8 @@ Any other `type` is ignored, as are packets with `data.protocol` of `"meshcore"`
 | `nodeinfo` | `long_name`, `short_name`, `hw_model`, `public_key`, `role`. |
 | `position` | `latitude`, `longitude`, `altitude`, `precision_bits`. No fix / 0,0 is ignored. |
 | routing | `request_id` \| `requestId` \| `request_packet_id` (the acknowledged packet's ID), `error_reason` \| `error` \| `reason` (Meshtastic routing error number; 0 = delivered). |
+
+Text packets the bridge forwards are also saved, using the fields above, and sent to the app again when it connects (Meshpoint's message endpoints are not used: they do not give a channel message's sender ID).
 
 Routing packets are matched to DMs the app sent, by `request_id` against the `packet_id` returned by `/api/messages/send`. The `error_reason` is passed to the app unchanged, so it shows the real reason, e.g. 35 (`PKI_UNKNOWN_PUBKEY`, "recipient needs your key").
 

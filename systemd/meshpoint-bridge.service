@@ -14,7 +14,7 @@ User=meshpoint-bridge
 Group=meshpoint-bridge
 ExecStart=/opt/meshpoint-bridge/venv/bin/python /opt/meshpoint-bridge/meshpoint_bridge.py --config /etc/meshpoint-bridge/bridge.env
 Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
-# /var/lib/meshpoint-bridge: the favorites set in the app. The only lasting place the service can write.
+# /var/lib/meshpoint-bridge: favorites and message history. The only lasting place the service can write.
 StateDirectory=meshpoint-bridge
 StateDirectoryMode=0750
 Restart=on-failure

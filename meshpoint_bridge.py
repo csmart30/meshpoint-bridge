@@ -38,7 +38,7 @@ import socket
 import sys
 import tempfile
 import time
-from collections import OrderedDict, deque
+from collections import Counter, OrderedDict, deque
 from datetime import datetime, timezone
 
 import aiohttp
@@ -54,6 +54,7 @@ SERVICE_USER = "meshpoint-bridge"
 SERVICE_UNIT = "/etc/systemd/system/meshpoint-bridge.service"
 DEFAULT_STATE_DIR = "/var/lib/meshpoint-bridge"  # created by the service unit (StateDirectory=)
 FAVORITES_FILE = "favorites.json"
+HISTORY_FILE = "messages.json"
 # Exit codes (the systemd unit restarts on failure, except for EXIT_CONFIG: retrying a bad
 # setting or a wrong password every few seconds would only trip the dashboard lockout).
 EXIT_CONFIG = 78   # EX_CONFIG: fix the settings, then start again
@@ -68,6 +69,13 @@ CONFIG_KINDS = {0: "device", 1: "position", 2: "power", 3: "network",
 MAX_CHANNELS = 8
 DEFAULT_MAX_NODES = 350  # non-favorite nodes sent when the app connects (most recently heard first)
 MESHPOINT_NODE_LIMIT = 500  # how many nodes /api/nodes returns when not asked for a number
+# Saved messages sent when the app connects, per conversation (own messages count too)
+DEFAULT_CHANNEL_HISTORY = 25
+DEFAULT_FAVORITE_DM_HISTORY = 40
+DEFAULT_OTHER_DM_HISTORY = 4
+HISTORY_SETTINGS = (("channel_history", "BRIDGE_CHANNEL_HISTORY"),
+                    ("favorite_dm_history", "BRIDGE_FAVORITE_DM_HISTORY"),
+                    ("other_dm_history", "BRIDGE_OTHER_DM_HISTORY"))
 REST_TIMEOUT = aiohttp.ClientTimeout(total=30)  # per REST call; the websocket has no such limit
 EARLY_ACK_HOLD = 30   # seconds to keep an ack that arrived before its send request finished
 DM_HISTORY_MAX = 256  # finished DMs remembered, to recognise duplicate and late acks
@@ -341,9 +349,15 @@ SETTINGS = (
     ("node_id", "BRIDGE_NODE_ID", None, "str",
      "Node id to use only when Meshpoint reports none, e.g. !a1b2c3d4 (blank = MAC address)"),
     ("state_dir", "BRIDGE_STATE_DIR", DEFAULT_STATE_DIR, "str",
-     "Folder where the bridge saves the favorites set in the app"),
+     "Folder where the bridge saves favorites and message history"),
     ("max_nodes", "BRIDGE_MAX_NODES", DEFAULT_MAX_NODES, "int",
      "Most recently heard nodes sent when the app connects, not counting favorites (0 = favorites only)"),
+    ("channel_history", "BRIDGE_CHANNEL_HISTORY", DEFAULT_CHANNEL_HISTORY, "int",
+     "Saved messages per channel sent when the app connects (0 = none)"),
+    ("favorite_dm_history", "BRIDGE_FAVORITE_DM_HISTORY", DEFAULT_FAVORITE_DM_HISTORY, "int",
+     "Saved direct messages per favorite sent when the app connects (0 = none)"),
+    ("other_dm_history", "BRIDGE_OTHER_DM_HISTORY", DEFAULT_OTHER_DM_HISTORY, "int",
+     "Saved direct messages per other node sent when the app connects (0 = none)"),
 )
 TRUE_WORDS, FALSE_WORDS = ("1", "true", "yes", "on"), ("0", "false", "no", "off")
 
@@ -534,6 +548,9 @@ def load_settings(args, environ=None):
         raise ConfigError(f"BRIDGE_LISTEN_PORT: {args.listen_port} is out of range")
     if args.max_nodes < 0:
         raise ConfigError(f"BRIDGE_MAX_NODES: {args.max_nodes} cannot be negative")
+    for attr, key in HISTORY_SETTINGS:
+        if getattr(args, attr) < 0:
+            raise ConfigError(f"{key}: {getattr(args, attr)} cannot be negative")
     return args
 
 
@@ -580,6 +597,32 @@ def resolve_identity(tx, configured_id=None, force_rx_only=False, mac_fn=mac_nod
         return mac, True, "MAC address"
     raise ConfigError("Meshpoint reports no node id and this machine has no usable MAC address. "
                       "Set BRIDGE_NODE_ID in the settings file, or enable transmit on the Meshpoint.")
+
+
+# ----------------------------------------------------------------- state files
+def write_state_file(path, data, mode):
+    """Replace a JSON file in the state folder atomically. When run as root, the file is given the
+    folder's owner (the service user)."""
+    directory = os.path.dirname(os.path.abspath(path))
+    os.makedirs(directory, mode=0o750, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=".state-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            if os.geteuid() == 0:
+                st = os.stat(directory)
+                os.fchown(f.fileno(), st.st_uid, st.st_gid)
+            os.fchmod(f.fileno(), mode)
+            json.dump(data, f, indent=1)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 # ----------------------------------------------------------------- favorites
@@ -631,27 +674,106 @@ class Favorites:
         return True
 
     def save(self, nums):
-        """Replace the file atomically. When run as root, it keeps the folder's owner (the service user)."""
-        directory = os.path.dirname(os.path.abspath(self.path))
-        os.makedirs(directory, mode=0o750, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=directory, prefix=".favorites-")
+        write_state_file(self.path, {"favorites": [node_id(n) for n in sorted(nums)]}, 0o640)
+
+
+# ----------------------------------------------------------------- message history
+class MessageHistory:
+    """Recent text messages, saved in the state folder so they can be sent again when the app
+    connects. Each conversation (a channel, or the direct messages between two nodes) keeps only its
+    newest ones. A file that cannot be understood is left untouched."""
+
+    def __init__(self, state_dir=None, channel_limit=DEFAULT_CHANNEL_HISTORY,
+                 favorite_dm_limit=DEFAULT_FAVORITE_DM_HISTORY, other_dm_limit=DEFAULT_OTHER_DM_HISTORY):
+        self.path = os.path.join(state_dir, HISTORY_FILE) if state_dir else None
+        self.channel_limit = channel_limit
+        self.favorite_dm_limit = favorite_dm_limit
+        self.other_dm_limit = other_dm_limit
+        self.messages = []  # oldest first
+        self.usable = self.path is not None
+        if self.usable:
+            self.load()
+
+    @staticmethod
+    def valid(e):
+        return (isinstance(e, dict)
+                and all(type(e.get(k)) is int and 0 <= e[k] <= 0xFFFFFFFF
+                        for k in ("id", "from", "to", "index", "time", "reply_id", "emoji"))
+                and isinstance(e.get("text"), str)
+                and (e["to"] != BROADCAST or isinstance(e.get("channel"), str)))
+
+    def load(self):
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                if os.geteuid() == 0:
-                    st = os.stat(directory)
-                    os.fchown(f.fileno(), st.st_uid, st.st_gid)
-                os.fchmod(f.fileno(), 0o640)
-                json.dump({"favorites": [node_id(n) for n in sorted(nums)]}, f, indent=1)
-                f.write("\n")
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, self.path)
-        except BaseException:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            raise
+            with open(self.path, encoding="utf-8") as f:
+                entries = json.load(f)["messages"]
+            if not isinstance(entries, list) or not all(self.valid(e) for e in entries):
+                raise ValueError('"messages" is not a list of saved messages')
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            self.usable = False
+            log.error("cannot read message history from %s (%s): history is off until it is fixed or removed",
+                      self.path, e)
+            return
+        self.messages = sorted(entries, key=lambda e: e["time"])
+        log.info("loaded %d saved messages from %s", len(self.messages), self.path)
+        if self.trim():  # a limit was lowered: do not keep the older messages on disk
+            self.save()
+
+    def trim(self):
+        """Drop what is beyond each conversation's limit. True if anything was dropped."""
+        dm_limit = max(self.favorite_dm_limit, self.other_dm_limit)  # a node may become a favorite later
+        counts, kept = Counter(), []
+        for e in reversed(self.messages):
+            if e["to"] == BROADCAST:
+                key, limit = e["channel"], self.channel_limit
+            else:
+                key, limit = frozenset((e["from"], e["to"])), dm_limit
+            if counts[key] < limit:
+                counts[key] += 1
+                kept.append(e)
+        dropped = len(kept) != len(self.messages)
+        self.messages = kept[::-1]
+        return dropped
+
+    def add(self, entry):
+        if not self.usable or any(e["id"] == entry["id"] and e["from"] == entry["from"] for e in self.messages):
+            return
+        self.messages.append(entry)
+        self.messages.sort(key=lambda e: e["time"])  # stable: same-second messages keep their arrival order
+        self.trim()
+        self.save()
+
+    def save(self):
+        """A failed save is only logged: the messages stay available until the bridge stops."""
+        try:
+            write_state_file(self.path, {"messages": self.messages}, 0o600)
+        except OSError as e:
+            log.warning("could not save message history to %s: %s", self.path, e)
+
+    def dm_partners(self, my_num):
+        return {e["to"] if e["from"] == my_num else e["from"] for e in self.messages
+                if e["to"] != BROADCAST and my_num in (e["from"], e["to"])}
+
+    def select(self, my_num, favorites, channels):
+        """(message, channel index) pairs to send a connecting app, oldest first. `channels` maps the
+        key of each configured channel to its current index."""
+        counts, chosen = Counter(), []
+        for e in reversed(self.messages):
+            if e["to"] == BROADCAST:
+                key, limit, index = e["channel"], self.channel_limit, channels.get(e["channel"])
+                if index is None:  # that channel is no longer configured
+                    continue
+            elif my_num in (e["from"], e["to"]):
+                key = e["to"] if e["from"] == my_num else e["from"]
+                limit = self.favorite_dm_limit if key in favorites else self.other_dm_limit
+                index = e["index"]
+            else:  # saved under an earlier node id
+                continue
+            if counts[key] < limit:
+                counts[key] += 1
+                chosen.append((e, index))
+        return chosen[::-1]
 
 
 # ----------------------------------------------------------------- TX body
@@ -818,6 +940,10 @@ class Bridge:
         self.favorites = Favorites(getattr(args, "state_dir", None))
         self.favorite_misses = set()  # favorites Meshpoint has no record of, so they are not asked for again
         self.max_nodes = getattr(args, "max_nodes", DEFAULT_MAX_NODES)
+        self.history = MessageHistory(getattr(args, "state_dir", None),
+                                      getattr(args, "channel_history", DEFAULT_CHANNEL_HISTORY),
+                                      getattr(args, "favorite_dm_history", DEFAULT_FAVORITE_DM_HISTORY),
+                                      getattr(args, "other_dm_history", DEFAULT_OTHER_DM_HISTORY))
         self.my_num = 0            # set from Meshpoint's config in load_config (see resolve_identity)
         self.rx_only = False       # receive-only: nothing from the app is transmitted
         self.identity_source = None
@@ -1210,6 +1336,63 @@ class Bridge:
         log.info("config sent to client (nonce %s: %s)", nonce,
                  "settings only" if only_config else "nodes only: " + count if only_nodes
                  else "settings + " + count)
+        if not only_config:
+            await self.send_history(c)
+
+    # ---- saved messages
+    def channel_key(self, index):
+        """Identifies a configured channel in the history, even if it moves to another index.
+        None if no enabled channel is at this index."""
+        slot = self.slots.get(index)
+        if not slot or not slot[2]:
+            return None
+        return "%s/%02x" % (slot[0], slot[3])
+
+    def remember_message(self, sender, pkt, when):
+        """Save a text message (received, or sent from the app) for later connections."""
+        broadcast = pkt.to == BROADCAST
+        channel = self.channel_key(pkt.channel) if broadcast else None
+        if not pkt.id or (broadcast and channel is None):
+            return
+        self.history.add({"id": pkt.id, "from": sender, "to": pkt.to, "index": pkt.channel,
+                          "channel": channel, "time": when,
+                          "text": pkt.decoded.payload.decode("utf-8", "replace"),
+                          "reply_id": pkt.decoded.reply_id, "emoji": pkt.decoded.emoji})
+
+    def history_packet(self, e, index):
+        """A saved message as the app first knew it: same packet id and time. Without signal readings
+        the app treats it as an old packet, not as one just heard."""
+        pkt = mesh_pb2.MeshPacket()
+        setattr(pkt, "from", e["from"])
+        pkt.to, pkt.channel, pkt.id, pkt.rx_time = e["to"], index, e["id"], e["time"]
+        pkt.transport_mechanism = mesh_pb2.MeshPacket.TRANSPORT_LORA
+        pkt.decoded.portnum = portnums_pb2.TEXT_MESSAGE_APP
+        pkt.decoded.payload = e["text"].encode()
+        pkt.decoded.reply_id, pkt.decoded.emoji = e["reply_id"], e["emoji"]
+        return pkt
+
+    async def send_history(self, c):
+        """Send saved messages, oldest first. The app ignores a packet id it already has, so only
+        messages it has not seen are added and notified."""
+        channels = {}
+        for index in sorted(self.slots, reverse=True):  # the lowest index wins if two are identical
+            if self.channel_key(index):
+                channels[self.channel_key(index)] = index
+        items = self.history.select(self.my_num, self.favorites, channels)
+        # The app files a direct message to a node it does not know under a channel.
+        items = [(e, i) for e, i in items
+                 if e["to"] == BROADCAST or e["from"] != self.my_num or e["to"] in self.nodes]
+        if not items:
+            return
+        partners = {e["to"] for e, _ in items if e["from"] == self.my_num and e["to"] != BROADCAST}
+        for num in sorted(partners):
+            await self.to_client(c, node_info=self.nodeinfo(num, self.nodes[num]))
+        for e, index in items:
+            await self.to_client(c, packet=self.history_packet(e, index))
+        # An old message can move a sender's "last heard" back in the app: send those nodes again.
+        for num in sorted({e["from"] for e, _ in items} & self.nodes.keys() - {self.my_num}):
+            await self.to_client(c, node_info=self.nodeinfo(num, self.nodes[num]))
+        log.info("sent %d saved messages to the app", len(items))
 
     async def queue_status(self, c, pkt):
         """Tell the app its packet was accepted (the Android app waits for this before sending the next one)."""
@@ -1321,6 +1504,8 @@ class Bridge:
                 tracked = True
             if pkt.want_ack and not tracked:
                 await self.to_client(c, packet=self.ack_for(pkt, ok))
+            if ok:
+                self.remember_message(self.my_num, pkt, int(time.time()))
             dest = "broadcast" if pkt.to == BROADCAST else node_id(pkt.to)
             log.info("TX text -> %s ch%d ok=%s%s (%d chars)", dest, pkt.channel, ok,
                      " (waiting for recipient ack)" if tracked else "", len(text))
@@ -1503,6 +1688,7 @@ class Bridge:
         if dst not in (BROADCAST, self.my_num):
             return
         chan = pick(d, "channel", "channel_index", "channel_idx")
+        unknown_channel = False
         if chan is None:
             h = d.get("channel_hash")
             chan = self.hash_to_idx.get(h)
@@ -1511,6 +1697,7 @@ class Bridge:
                     pass  # a public-key encrypted DM carries no channel hash
                 else:
                     log.warning("text on unknown channel_hash %s; known=%s (using channel 0)", h, self.hash_to_idx)
+                    unknown_channel = True
                 chan = 0
         pkt = mesh_pb2.MeshPacket()
         setattr(pkt, "from", src)
@@ -1536,6 +1723,8 @@ class Bridge:
             if pick(dp, "emoji") not in (None, "", 0, False, "0"):
                 pkt.decoded.emoji = 1  # flag only; the emoji glyph itself is the text payload
         self.broadcast(packet=pkt)
+        if not (unknown_channel and dst == BROADCAST):  # do not save it under the wrong channel
+            self.remember_message(src, pkt, pkt.rx_time)
         log.info("RX text from %s ch%s (%d chars)", node_id(src), chan, len(text))
         log.debug("RX text from %s: %r", node_id(src), text)
 
@@ -1601,8 +1790,10 @@ class Bridge:
         await self.fetch_missing_favorites()
 
     async def fetch_missing_favorites(self):
-        """/api/nodes returns only the most recently heard nodes: ask for older favorites one by one."""
-        for num in sorted(self.favorites.nums - self.nodes.keys() - self.favorite_misses - {self.my_num}):
+        """/api/nodes returns only the most recently heard nodes: ask one by one for older favorites,
+        and for older nodes with saved direct messages."""
+        wanted = self.favorites.nums | self.history.dm_partners(self.my_num)
+        for num in sorted(wanted - self.nodes.keys() - self.favorite_misses - {self.my_num}):
             try:
                 status, body = await self.call("GET", "/api/nodes/%08x" % num)
                 if status == 404:
@@ -2065,10 +2256,19 @@ def main():
     p.add_argument("--node-id", default=None,
                    help="node id used only when Meshpoint reports none, e.g. !a1b2c3d4 (BRIDGE_NODE_ID)")
     p.add_argument("--state-dir", default=None,
-                   help=f"folder for saved favorites (BRIDGE_STATE_DIR, default {DEFAULT_STATE_DIR})")
+                   help=f"folder for favorites and message history (BRIDGE_STATE_DIR, default {DEFAULT_STATE_DIR})")
     p.add_argument("--max-nodes", type=int, default=None,
                    help="most recently heard nodes sent when the app connects, besides favorites "
                         f"(BRIDGE_MAX_NODES, default {DEFAULT_MAX_NODES})")
+    p.add_argument("--channel-history", type=int, default=None,
+                   help="saved messages per channel sent when the app connects "
+                        f"(BRIDGE_CHANNEL_HISTORY, default {DEFAULT_CHANNEL_HISTORY})")
+    p.add_argument("--favorite-dm-history", type=int, default=None,
+                   help="saved direct messages per favorite sent when the app connects "
+                        f"(BRIDGE_FAVORITE_DM_HISTORY, default {DEFAULT_FAVORITE_DM_HISTORY})")
+    p.add_argument("--other-dm-history", type=int, default=None,
+                   help="saved direct messages per other node sent when the app connects "
+                        f"(BRIDGE_OTHER_DM_HISTORY, default {DEFAULT_OTHER_DM_HISTORY})")
     p.add_argument("-v", "--verbose", action="store_true", help="debug logging (includes message text)")
     args = p.parse_args()
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,

@@ -25,6 +25,8 @@ Each of these still needs a pass on the live installation; see the checklist in 
 
 Bridge-saved favorites and the node list limit (favorites plus a configurable number of recently heard other nodes, 350 by default, replacing the earlier five-day retention idea) are implemented, pending live verification; see [TESTING.md](TESTING.md).
 
+Saved message history, sent when the app connects, is implemented and live-tested; see [TESTING.md](TESTING.md).
+
 ## Service and installation
 
 Implemented (pending live verification, see [TESTING.md](TESTING.md)):
